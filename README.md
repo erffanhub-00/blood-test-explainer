@@ -1,117 +1,6 @@
-# توضیح آزمایش خون — Blood Test Explainer
+# Blood Test Explainer
 
-🇮🇷 **فارسی** | [🇬🇧 **English**](#english)
-
-برگه آزمایش (PDF یا عکس) را ارسال کنید تا هر نتیجه به زبان ساده فارسی توضیح داده شود — فقط با اعداد روی همان برگه، بدون تشخیص و بدون توصیه درمانی.
-
-🌐 **نسخه زنده:** [blood-test-explainer.erffanhub.workers.dev](https://blood-test-explainer.erffanhub.workers.dev)
-
-> این توضیحات صرفاً برای آگاهی عمومی هستند و جایگزین نظر پزشک نیستند.
-
-## امکانات
-
-- **همه پنل‌های آزمایشگاهی:** خون‌شناسی، کبد، کلیه، چربی خون، دیابت، تیروئید، آهن، هورمون، التهاب و انعقاد — حدود ۸۰ آزمایش با توضیح فارسی اختصاصی؛ اگر آزمایشی در بانک نباشد، مدل فقط یک جمله تعریف می‌دهد.
-- **توضیح باز و بسته‌شونده برای هر مورد:** اول می‌گوید آن آزمایش چیست، بعد عدد شما با بازه روی برگه، و اگر خارج از بازه باشد مقدار انحرافش هم گفته می‌شود. توضیح موردهای عادی بسته و موردهای خارج از بازه یا نامشخص باز است.
-- **گروه‌بندی بر اساس پنل برگه** (هماتولوژی، بیوشیمی، کبد، کلیه و...) و خلاصه با چهار شمارش جدا: کل / داخل بازه / خارج از بازه / بدون بازه.
-- **کاملا ریسپانسیو:** روی موبایل تک‌ستونه، بدون بیرون‌زدگی، دکمه‌ها حداقل ۴۴ پیکسل؛ نسخه چاپ هم خوانا است.
-- **دکمه برگه نمونه** برای دیدن خروجی بدون آپلود فایل.
-
-## چطور کار می‌کند
-
-### ۱. PDF متنی: صفر تماس با هوش مصنوعی
-
-متن PDF با `unpdf` در خود ورکر استخراج و جدول آن با کد پارس می‌شود. اگر جدول کامل باشد، **هیچ فراخوانی AI انجام نمی‌شود**. PDF اسکن‌شده (بدون لایه متن) با `AI.toMarkdown` خوانده می‌شود و اگر متن آن هم خوانا نباشد، خطای واضح می‌گیرید: «متن PDF خوانا نیست؛ عکس واضح برگه را بفرست.»
-
-### ۲. عکس: خط لوله چندمرحله‌ای با مدیر مرحله
-
-عکس با چند روش پردازش می‌شود تا بازه مرجع حتماً خوانده شود. مدیریت مرحله‌ها در `src/pipeline.ts` است — مرحله‌ها داده‌اند، نه چند `if` پراکنده:
-
-| دور | مرحله | هزینه |
-|---|---|---|
-| ۱ | خواندن کامل + فقط ستون بازه (موازی) | ۲ تماس |
-| ۲ | هر بخش جدا + بازخوانی قطعی دمای صفر (موازی) | تا ۳ تماس |
-| ۳ | مدل بینایی جایگزین + رونویسی جدول (موازی) | تا ۳ تماس |
-| ۴ | عکس بهبودیافته با Jimp (فقط JPEG/PNG) | ۱ تماس |
-
-- **امتیاز کیفیت بعد از هر دور:** اگر مقدارها ۹۵٪ و بازه‌ها ۹۰٪ خوانده شده باشند، همان‌جا متوقف می‌شود و جواب برمی‌گردد. فقط وقتی ادامه می‌دهد که هنوز جا برای بهتر شدن باشد.
-- **سقف زمانی ۱۲۰ ثانیه و سقف ۸ تماس** برای کل درخواست؛ اگر وقت رو به پایان باشد، بهترین نتیجه تا آن لحظه برگردانده می‌شود.
-- **هر تماس سقف ۵۰ ثانیه دارد** و اگر گیر کرد، خط لوله با بقیه ادامه می‌دهد.
-- **پیشرفت واقعی:** سرور مرحله جاری را با استریم (NDJSON) می‌فرستد و صفحه مرحله و ثانیه‌های گذشته را نشان می‌دهد؛ بدون درصد تقلبی.
-- هر مرحله فقط بازه‌ها و واحدهای خالی را پر می‌کند؛ **مقدارها هرگز بازنویسی نمی‌شوند**.
-- عکس قبل از ارسال در مرورگر پیش‌پردازش می‌شود (تا ۲۴۰۰ پیکسل با جزئیات کامل و کنتراست ملایم) و در سرور هم با Jimp واضح‌تر می‌شود (کنتراست، خاکستری، شارپ).
-
-### ۳. مدل فقط استخراج می‌کند
-
-مدل `@cf/meta/llama-4-scout-17b-16e-instruct` با `guided_json` فقط این‌ها را برمی‌گرداند: نام، مخفف، مقدار، واحد، بازه مرجع و (فقط برای آزمایش‌های ناشناخته) یک جمله تعریف. خروجی مدل با Zod اعتبارسنجی می‌شود. مدل‌های جایگزینِ تاییدشده در کاتالوگ Workers AI: `@cf/meta/llama-3.2-11b-vision-instruct` و `@cf/mistralai/mistral-small-3.1-24b-instruct`.
-
-### ۴. بقیه کار دست کد است، نه مدل
-
-- اعداد فارسی و عربی به انگلیسی تبدیل می‌شوند.
-- هر مقدار و بازه باید عیناً در متن برگه پیدا شود، وگرنه «خوانا نیست» می‌شود.
-- وضعیت (داخل بازه / بالاتر / پایین‌تر / نامشخص) را کد، با مقایسه عدد و بازه، حساب می‌کند.
-- جمله توضیح از یک قالب ثابت و با همان وضعیت تاییدشده ساخته می‌شود؛ جمله آزاد مدل هرگز استفاده نمی‌شود.
-- توضیح هر آزمایش اول از دیکشنری داخلی می‌آید، بعد از تعریف مدل، و فقط در آخر جمله کلی.
-
-### چرا جمله و برچسب نمی‌توانند با هم تناقض داشته باشند؟
-
-در نسخه قبلی، مدل جمله توضیح را می‌نوشت و کد فقط برچسب را عوض می‌کرد؛ برای همین کلسترول ۲۱۰ با بازه ۰ تا ۲۰۰ برچسب «بالاتر از محدوده» داشت ولی جمله‌اش می‌گفت «در محدوده است». در این نسخه برچسب و جمله هر دو از یک متغیر وضعیت ساخته می‌شوند:
-
-> کلسترول نوعی چربی خون است. مقدار 210 بالاتر از بازه 0 تا 200 روی برگه است.
-
-### نکته‌ها
-
-- در بسیاری از برگه‌ها، شمارش افتراقی (نوتروفیل، لنفوسیت، مونوسیت، ائوزینوفیل) بازه مرجع ندارد؛ این موارد با وضعیت «نامشخص» و جمله «بازه روی برگه نیست» نشان داده می‌شوند، نه با مقایسه حدسی.
-- بازه فقط همان است که روی برگه چاپ شده؛ اگر بازه‌ای روی برگه نیست، چیزی حدس زده نمی‌شود.
-
-## ساختار
-
-```
-src/
-  index.ts       # فقط روت /api/analyze — فایل‌های استاتیک از public سرو می‌شوند
-  analyze.ts     # اعتبارسنجی فایل، مسیر PDF قطعی، اجرای دورهای خط لوله، استریم پیشرفت
-  pipeline.ts    # مدیر مرحله‌ها: امتیاز کیفیت، تصمیم توقف/ادامه، بودجه زمانی و تماس
-  pdfparse.ts    # استخراج متن PDF با unpdf + پارس قطعی جدول آزمایش
-  validation.ts  # نرمال‌سازی اعداد، پارس بازه، وضعیت قطعی، grounding، جمله قالب، اعتبارسنجی Zod
-  names.ts       # اسم‌های فارسی استاندارد + جمله عمومی هر آزمایش (~۸۰ آزمایش) + ست تفکیکی
-  prompt.ts      # پرامپت سیستم و اسکیمای JSON + پرامپت‌های مرحله‌های مختلف
-  types.ts       # تایپ‌ها و ثابت‌ها (مدل‌ها، بخش‌ها، سقف‌ها)
-public/
-  index.html  style.css  app.js  sample.json
-tests/
-  validation.test.ts  names.test.ts  pdfparse.test.ts
-  analyze.test.ts  pipeline.test.ts  make-pdf.ts
-```
-
-## اجرا
-
-```bash
-npm install
-npm run dev        # wrangler dev — http://localhost:8787
-npm run typecheck
-npm test           # 60 تست
-```
-
-## دیپلوی
-
-```bash
-npx wrangler login
-npm ci             # بعد از هر پول که وابستگی جدید دارد
-npm run deploy
-```
-
-اتصال AI با نام `AI` در `wrangler.toml` تعریف شده و موقع دیپلوی خودکار ساخته می‌شود. فایل‌های استاتیک از `public/` سرو می‌شوند.
-
-> توجه: فایل `.github/workflows/ci.yml` را باید خودتان در گیت‌هاب بگذارید؛ اپ گیت‌هاب نمی‌تواند فایل ورک‌فلو پوش کند.
-
-## حریم خصوصی
-
-- فایل فقط برای پردازش استفاده می‌شود و به‌صورت دائمی ذخیره نمی‌شود.
-- نام بیمار، کد ملی، شماره پرونده و تاریخ تولد از خلاصه حذف می‌شوند.
-- هیچ فایلی در گیت‌هاب یا جای دیگر منتشر نمی‌شود؛ نمونه داخلی (`sample.json`) داده ساختگی است.
-
----
-
-# English
+> [فارسی](README_fa.md)
 
 Upload a lab sheet (PDF or photo) and get each result explained in simple Persian — using only the numbers printed on that sheet. No diagnosis, no treatment advice.
 
@@ -121,7 +10,7 @@ Upload a lab sheet (PDF or photo) and get each result explained in simple Persia
 
 ## Features
 
-- **Every lab panel:** hematology, liver, kidney, lipids, diabetes, thyroid, iron, hormones, inflammation and coagulation — about 80 tests with their own Persian explanation; for a test not in the dictionary, the model only supplies a one-sentence definition.
+- **Every lab panel:** hematology, liver, kidney, lipids, diabetes, thyroid, iron, hormones, inflammation and coagulation — each with its own Persian explanation from a built-in dictionary; for a test not in the dictionary, the model only supplies a one-sentence definition.
 - **Expandable explanation per test:** first what the test is, then your value against the sheet's range, plus the deviation amount when out of range. Normal tests start collapsed, out-of-range and unknown ones start open.
 - **Grouped by the sheet's own panels**, with a summary of four separate counts: total / in range / out of range / no range.
 - **Fully responsive:** single column on mobile, no overflow, tap targets at least 44px; print stylesheet included.
@@ -174,7 +63,7 @@ The model (`@cf/meta/llama-4-scout-17b-16e-instruct`, `guided_json`) returns onl
 npm install
 npm run dev        # wrangler dev — http://localhost:8787
 npm run typecheck
-npm test           # 60 tests
+npm test
 ```
 
 ## Deploy
@@ -187,15 +76,22 @@ npm run deploy
 
 The Workers AI binding (`AI`) is declared in `wrangler.toml`. Static files are served from `public/`.
 
+> Note: the `.github/workflows/ci.yml` file has to be placed in GitHub by hand; the GitHub App cannot push workflow files.
+
 ## Privacy
 
 - Files are used only for processing and are never stored permanently.
 - Patient name, national ID, file number and date of birth are stripped from the summary.
 - No file is published anywhere; the built-in sample (`sample.json`) is synthetic data.
 
+## License
+
+MIT — see [LICENSE](LICENSE).
+
 ---
 
 ## Me
+
 [![Telegram](https://img.shields.io/badge/Telegram-erffan__hub-blue?style=for-the-badge&logo=telegram)](https://t.me/erffan_hub)
 [![Twitter](https://img.shields.io/badge/Twitter-@Erffanhub__00-000000?style=for-the-badge&logo=x&logoColor=white)](https://x.com/Erffanhub_00)
 [![Gist](https://img.shields.io/badge/Gist-Profile-000000?style=for-the-badge&logo=github)](https://gist.github.com/erffanhub-00)
