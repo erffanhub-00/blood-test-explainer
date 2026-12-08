@@ -10,4 +10,4 @@ jobs:
     with:
       node-version: '24'
       gate: npm run typecheck && npm test
-      secrets: inherit
+    secrets: inherit
