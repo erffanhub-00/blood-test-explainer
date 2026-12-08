@@ -1,0 +1,13 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    uses: erffanhub-00/website-erffan/.github/workflows/deploy-worker.yml@main
+    with:
+      node-version: '24'
+      gate: npm run typecheck && npm test
+    secrets: inherit
