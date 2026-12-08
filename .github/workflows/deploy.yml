@@ -1,0 +1,21 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'wrangler.toml'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/deploy.yml'
+      - 'public/**'
+      - 'tests/**'
+
+jobs:
+  deploy:
+    uses: erffanhub-00/worker-auto-deploy/.github/workflows/deploy-worker.yml@main
+    with:
+      node-version: '24'
+      gate: npm run typecheck && npm test
+    secrets: inherit
