@@ -6,16 +6,41 @@ import { extractText, getDocumentProxy } from "unpdf";
 import type { RawTest, Section } from "./types.js";
 import { normalizeDigits, parseValue } from "./validation.js";
 
-/** Extract the text layer of a PDF in code. Throws on scanned PDFs,
- *  corrupt files, or a 20s timeout — the caller falls back to AI. */
+/** Parser-DoS caps (B6): a lab sheet is a few pages; anything beyond
+ *  this is rejected, never handed to the AI fallback. */
+export const MAX_PDF_PAGES = 10;
+export const MAX_PDF_TEXT_CHARS = 200_000;
+
+/** Thrown when a PDF exceeds the page/text caps. The caller must
+ *  reject the request (413), not fall back to AI conversion. */
+export class PdfTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PdfTooLargeError";
+  }
+}
+
+/** Extract the text layer of a PDF in code. Throws PdfTooLargeError
+ *  past the caps; other throws (scanned/corrupt/timeout) let the
+ *  caller fall back to AI. Page count is checked before extraction. */
 export async function extractPdfText(bytes: Uint8Array): Promise<string> {
   const proxy = await getDocumentProxy(bytes);
-  const text = await Promise.race([
-    extractText(proxy, { mergePages: true }).then((r) => r.text),
-    new Promise<string>((_resolve, reject) =>
+  if (proxy.numPages > MAX_PDF_PAGES) {
+    throw new PdfTooLargeError(`pdf-too-many-pages:${proxy.numPages}`);
+  }
+  const pages = await Promise.race([
+    extractText(proxy, { mergePages: false }).then((r) => r.text),
+    new Promise<string[]>((_resolve, reject) =>
       setTimeout(() => reject(new Error("pdf-timeout")), 20000),
     ),
   ]);
+  let text = "";
+  for (const page of pages) {
+    text += (text ? "\n" : "") + page;
+    if (text.length > MAX_PDF_TEXT_CHARS) {
+      throw new PdfTooLargeError("pdf-text-too-large");
+    }
+  }
   return text;
 }
 

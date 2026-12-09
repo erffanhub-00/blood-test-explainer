@@ -114,7 +114,13 @@ async function postFile(
   const form = new FormData();
   form.set("file", file);
   const res = await analyze(
-    new Request("http://localhost/api/analyze", { method: "POST", body: form }),
+    new Request("http://localhost/api/analyze", {
+      method: "POST",
+      body: form,
+      // Unique IP per call so the per-IP rate limiter does not
+      // throttle unrelated tests sharing one process.
+      headers: { "cf-connecting-ip": `192.0.2.${++ipCounter}` },
+    }),
     env,
     "test0001",
     opts ?? {},
@@ -137,7 +143,21 @@ function counts(body: any): { normal: number; low: number; unknown: number } {
   };
 }
 
-const JPG = new File([new Uint8Array([1, 2, 3, 4])], "lab.jpg", { type: "image/jpeg" });
+let ipCounter = 0;
+
+// Minimal JPEG header: SOI + APP0 + SOF0 (100x100). Magic bytes and
+// dimensions must pass the pre-decode sniffing in src/security.ts;
+// the mock AI never decodes the image itself.
+const JPG = new File(
+  [new Uint8Array([
+    0xff, 0xd8, // SOI
+    0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, // APP0 JFIF
+    0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x64, 0x00, 0x64, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01, // SOF0 100x100
+    0xff, 0xd9, // EOI
+  ])],
+  "lab.jpg",
+  { type: "image/jpeg" },
+);
 
 test("round 1 parallel merge: full without ranges + range-column-only restores them in 2 concurrent calls", async () => {
   const calls = { n: 0, maxActive: 0 };

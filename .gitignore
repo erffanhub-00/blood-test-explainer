@@ -1,4 +1,16 @@
 node_modules/
 dist/
-.dev.vars
 .wrangler/
+
+# Secrets — never commit (see SECURITY.md)
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+id_rsa*
+*.p12
+credentials*.json
+*.log

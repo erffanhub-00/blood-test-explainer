@@ -12,10 +12,21 @@ const AiTestSchema = z.object({
   definition: z.string().max(300).nullish(),
 });
 
+// Summary/limitations are model free-text: hard-cap them at the Zod
+// boundary (truncate, so one verbose field cannot discard the whole
+// extraction or bloat the response). sanitizeSummary/filterLimitations
+// re-apply the caps + PII scrub as defense in depth.
+export const MAX_SUMMARY_CHARS = 1000;
+export const MAX_LIMITATIONS = 20;
+export const MAX_LIMITATION_CHARS = 300;
+
 const AiOutputSchema = z.object({
-  summary: z.string().nullish(),
+  summary: z.string().transform((s) => s.slice(0, MAX_SUMMARY_CHARS)).nullish(),
   tests: z.array(AiTestSchema).max(MAX_TESTS),
-  limitations: z.array(z.string()).nullish(),
+  limitations: z
+    .array(z.string().transform((s) => s.slice(0, MAX_LIMITATION_CHARS)))
+    .transform((items) => items.slice(0, MAX_LIMITATIONS))
+    .nullish(),
 });
 
 export function parseAiOutput(output: string): {
@@ -192,16 +203,42 @@ function cleanDefinition(raw: unknown): string | null {
   const s = safeText(raw, 200);
   if (!s) return null;
   if (BLOCKED_DEFINITION.some((w) => s.includes(w))) return null;
+  // A definition never needs an email or a long digit sequence (ID/phone).
+  if (/@/.test(s) || /(?:[\d۰-۹٠-٩][\s\-]?){7,}/.test(s)) return null;
   return fixSpelling(s);
 }
 
-/** Strip patient identifiers from the summary. */
+/** Strip patient identifiers from model free-text (summary/limitations).
+ *  Regex scrubbing is defense in depth, not a guarantee: it covers
+ *  emails, phone numbers, long digit sequences (national/file/insurance
+ *  IDs, card-like numbers, dates), labelled identifiers in Persian and
+ *  Latin script, and honorific + name in both scripts. */
 export function sanitizeSummary(summary: string | null): string {
   if (!summary) return "";
   return fixSpelling(summary)
+    .slice(0, MAX_SUMMARY_CHARS)
+    // Email addresses and URLs.
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "")
+    .replace(/https?:\/\/\S+/gi, "")
+    // Labelled identifiers, Latin script: "Patient Name: ...", "DOB: ...".
+    .replace(
+      /\b(?:patient(?:\s+name)?|full\s+name|name|national\s+id|id\s*(?:no\.?|number)?|file\s*(?:no\.?|number)|insurance\s*(?:no\.?|number)?|phone|mobile|tel(?:ephone)?|e-?mail|address|date\s+of\s+birth|dob|age|sex|gender)\s*[:\-]\s*[^,.;\n،؛]+/gi,
+      "",
+    )
+    // Latin honorific + capitalized name ("Mr. John Smith").
+    .replace(/\b(?:Mr|Mrs|Ms|Miss|Dr)\.?\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?/g, "")
+    // Persian honorific + name.
     .replace(/(?:آقای|خانم|آقا|خانوم|جناب|سرکار)\s+[\u0600-\u06FF]+(?:\s+[\u0600-\u06FF]+)?/g, "")
-    .replace(/(?:کد ملی|شماره پرونده|شناسه|کد پذیرش|شماره بیمه)[:\s]*[\d۰-۹\-]+/g, "")
-    .replace(/(?:تاریخ تولد|متولد)[:\s]*[\d۰-۹/\\-]+/g, "")
+    // Labelled identifiers, Persian script.
+    .replace(/(?:نام و نام خانوادگی|نام بیمار|کد ملی|شماره پرونده|شناسه|کد پذیرش|شماره بیمه|تلفن|موبایل|ایمیل)[:\s]*[^\s،.؛]+(?:\s+[^\s،.؛]+)?/g, "")
+    .replace(/(?:نام|آدرس|نشانی)\s*:\s*[^\s،.؛]+(?:\s+[^\s،.؛]+)?/g, "")
+    .replace(/(?:تاریخ تولد|متولد)[:\s]*[\d۰-۹٠-٩/\\-]+/g, "")
+    // Phone numbers and any long digit sequence (>= 7 digits, allowing
+    // spaces/dashes/parentheses and Persian/Arabic digits). Short lab
+    // values and ranges in a summary stay untouched.
+    .replace(/[+\d۰-۹٠-٩][\d۰-۹٠-٩\s\-()]{5,}[\d۰-۹٠-٩]/g, (match) =>
+      (match.match(/[\d۰-۹٠-٩]/g) ?? []).length >= 7 ? "" : match,
+    )
     .replace(/\s{2,}/g, " ")
     .replace(/\s+([،.])/g, "$1")
     .trim();
@@ -341,8 +378,12 @@ export function filterLimitations(limitations: string[], tests: Test[]): string[
     tests.filter((t) => t.status !== "unknown").map((t) => t.name),
   );
   const negative = ["نامشخص", "ناخوانا", "خوانده نشد", "استخراج نشد", "پیدا نشد"];
-  return limitations.filter((lim) => {
-    if (!negative.some((w) => lim.includes(w))) return true;
-    return ![...known].some((name) => lim.includes(name));
-  });
+  return limitations
+    .slice(0, MAX_LIMITATIONS)
+    .map((lim) => sanitizeSummary(lim.slice(0, MAX_LIMITATION_CHARS)))
+    .filter((lim) => lim.length > 0)
+    .filter((lim) => {
+      if (!negative.some((w) => lim.includes(w))) return true;
+      return ![...known].some((name) => lim.includes(name));
+    });
 }

@@ -1,6 +1,4 @@
 import {
-  ALLOWED_EXTENSIONS,
-  ALLOWED_MIMES,
   DISCLAIMER,
   MAX_FILE_SIZE,
   MODEL,
@@ -10,9 +8,10 @@ import {
   type RawTest,
   type Test,
 } from "./types.js";
-import { OUTPUT_SCHEMA, SYSTEM_PROMPT, TRANSCRIPTION_SYSTEM_PROMPT, buildPrompt, buildRangeColumnPrompt, buildTranscriptionPrompt, sectionPrompt } from "./prompt.js";
+import { OUTPUT_SCHEMA, SYSTEM_PROMPT, TRANSCRIPTION_SYSTEM_PROMPT, buildPrompt, buildRangeColumnPrompt, buildTranscriptionPrompt, escapeReportText, sectionPrompt } from "./prompt.js";
 import { countTranscription, filterLimitations, mergeRanges, needsRangesRetry, parseAiOutput, parseRangeColumn, processTests, sanitizeSummary } from "./validation.js";
-import { extractPdfText, parsePdfTable, shouldUseDeterministicParse } from "./pdfparse.js";
+import { MAX_PDF_TEXT_CHARS, PdfTooLargeError, extractPdfText, parsePdfTable, shouldUseDeterministicParse } from "./pdfparse.js";
+import { SECURITY_HEADERS, checkRateLimit, dimensionsWithinCaps, imageDimensions, sniffFileType, type SniffedType } from "./security.js";
 import { Jimp } from "jimp";
 import {
   CALL_BUDGET,
@@ -40,20 +39,26 @@ class ApiError extends Error {
   }
 }
 
-function json(data: unknown, status = 200): Response {
+function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "Content-Type": "application/json; charset=UTF-8",
       "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
+      ...SECURITY_HEADERS,
+      ...extraHeaders,
     },
   });
 }
 
-function error(message: string, requestId: string, status: number): Response {
+function error(
+  message: string,
+  requestId: string,
+  status: number,
+  extraHeaders: Record<string, string> = {},
+): Response {
   console.error(JSON.stringify({ level: "error", message, requestId }));
-  return json({ error: message, requestId }, status);
+  return json({ error: message, requestId }, status, extraHeaders);
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -218,7 +223,7 @@ async function runPipeline(
   const timeoutMs = (): number => Math.min(input.callTimeoutMs, Math.max(0, remainingMs()));
 
   const reportSuffix = documentText
-    ? `\n\nمتن استخراج‌شده از PDF:\n<REPORT>\n${documentText.slice(0, 20000)}\n</REPORT>`
+    ? `\n\nمتن استخراج‌شده از PDF:\n<REPORT>\n${escapeReportText(documentText.slice(0, 20000))}\n</REPORT>`
     : "";
   const makeUserContent = (promptText: string): UserContent =>
     imageDataUri
@@ -403,7 +408,7 @@ async function runPipeline(
         const started = Date.now();
         try {
           const out = await timed(
-            callAi(env, `${buildPrompt()}\n\nمتن رونویسی‌شده از برگه:\n<REPORT>\n${transcriptionText.slice(0, 20000)}\n</REPORT>`, { maxTokens: 8000 }),
+            callAi(env, `${buildPrompt()}\n\nمتن رونویسی‌شده از برگه:\n<REPORT>\n${escapeReportText(transcriptionText.slice(0, 20000))}\n</REPORT>`, { maxTokens: 8000 }),
             "transcription_structure",
           );
           const parsed = parseAiOutput(out);
@@ -461,6 +466,31 @@ export async function analyze(
   requestId: string,
   opts: { callTimeoutMs?: number; timeBudgetMs?: number } = {},
 ): Promise<Response> {
+  // Rate limit first (B1): isolate-local token bucket, see security.ts
+  // for its limitation; the hard limit is a Cloudflare rule (SECURITY.md).
+  // CF-Connecting-IP is set by Cloudflare and cannot be spoofed by the
+  // client; requests without it share one "unknown" bucket.
+  const ip = (request.headers.get("cf-connecting-ip") ?? "unknown").trim().slice(0, 64) || "unknown";
+  const limit = checkRateLimit(ip);
+  if (!limit.allowed) {
+    return error("تعداد درخواست‌ها زیاد است. لطفاً کمی بعد دوباره تلاش کنید.", requestId, 429, {
+      "Retry-After": String(limit.retryAfterSec),
+    });
+  }
+
+  // Reject oversized bodies before formData() buffers them (B6).
+  // 1 MB of slack over the file cap covers multipart overhead.
+  const contentLength = request.headers.get("content-length");
+  if (contentLength !== null) {
+    const declared = Number(contentLength);
+    if (!Number.isFinite(declared) || declared < 0) {
+      return error("فرم ارسالی نامعتبر است.", requestId, 400);
+    }
+    if (declared > MAX_FILE_SIZE + 1024 * 1024) {
+      return error("حجم فایل باید بین ۱ بایت و ۱۰ مگابایت باشد.", requestId, 413);
+    }
+  }
+
   if (!env.AI) return error("اتصال هوش مصنوعی تنظیم نشده است.", requestId, 500);
 
   let form: FormData;
@@ -478,18 +508,44 @@ export async function analyze(
     return error("حجم فایل باید بین ۱ بایت و ۱۰ مگابایت باشد.", requestId, 400);
   }
   const nameLower = file.name.toLowerCase();
-  const extOk = ALLOWED_EXTENSIONS.some((ext) => nameLower.endsWith(ext));
-  const mimeOk = ALLOWED_MIMES.has(file.type.toLowerCase());
-  if (!mimeOk && !extOk) {
-    return error("فرمت فایل پشتیبانی نمی‌شود. فقط PDF یا عکس (JPG, PNG, WEBP).", requestId, 400);
-  }
   if (nameLower.endsWith(".heic") || nameLower.endsWith(".heif")) {
     return error("فرمت HEIC پشتیبانی نمی‌شود. لطفاً عکس را به JPG تبدیل کنید.", requestId, 400);
   }
+  const extType: SniffedType | null = nameLower.endsWith(".pdf")
+    ? "pdf"
+    : nameLower.endsWith(".jpg") || nameLower.endsWith(".jpeg")
+      ? "jpeg"
+      : nameLower.endsWith(".png")
+        ? "png"
+        : nameLower.endsWith(".webp")
+          ? "webp"
+          : null;
+  const mimeLower = file.type.toLowerCase();
+  const mimeType: SniffedType | null =
+    mimeLower === "application/pdf"
+      ? "pdf"
+      : mimeLower === "image/jpeg" || mimeLower === "image/jpg"
+        ? "jpeg"
+        : mimeLower === "image/png"
+          ? "png"
+          : mimeLower === "image/webp"
+            ? "webp"
+            : null;
+  if (!extType || (mimeLower && mimeLower !== "application/octet-stream" && !mimeType)) {
+    return error("فرمت فایل پشتیبانی نمی‌شود. فقط PDF یا عکس (JPG, PNG, WEBP).", requestId, 400);
+  }
 
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const isPdf = bytes.length >= 5 && new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
-  if (!isPdf && !mimeOk) return error("فایل انتخاب‌شده معتبر نیست.", requestId, 400);
+  // Magic bytes must agree with extension (and MIME when present):
+  // spoofable labels alone never reach a decoder or the AI (B6).
+  const sniffed = sniffFileType(bytes);
+  if (!sniffed || sniffed !== extType || (mimeType !== null && sniffed !== mimeType)) {
+    return error("فایل انتخاب‌شده معتبر نیست.", requestId, 400);
+  }
+  const isPdf = sniffed === "pdf";
+  if (!isPdf && !dimensionsWithinCaps(imageDimensions(bytes, sniffed))) {
+    return error("ابعاد عکس بیش از حد مجاز است.", requestId, 400);
+  }
 
   let documentText = "";
   let imageDataUri: string | null = null;
@@ -501,7 +557,10 @@ export async function analyze(
     let pdfText = "";
     try {
       pdfText = await extractPdfText(bytes);
-    } catch {
+    } catch (e) {
+      if (e instanceof PdfTooLargeError) {
+        return error("فایل PDF بیش از حد بزرگ است (حداکثر ۱۰ صفحه).", requestId, 413);
+      }
       console.log(JSON.stringify({ level: "info", context: "pdf_text_failed", requestId }));
     }
     if (pdfText.trim().length >= 50) {
@@ -534,7 +593,7 @@ export async function analyze(
         const extracted = await env.AI.toMarkdown([
           { name: file.name || "report.pdf", blob: new Blob([bytes], { type: "application/pdf" }) },
         ]);
-        documentText = extractMarkdown(extracted);
+        documentText = extractMarkdown(extracted).slice(0, MAX_PDF_TEXT_CHARS);
       } catch {
         return error("خواندن PDF ناموفق بود. لطفاً از عکس واضح استفاده کنید.", requestId, 422);
       }
@@ -547,7 +606,7 @@ export async function analyze(
       }
     }
   } else {
-    imageDataUri = `data:${file.type || "image/jpeg"};base64,${toBase64(bytes)}`;
+    imageDataUri = `data:image/${sniffed};base64,${toBase64(bytes)}`;
   }
 
   const input: PipelineInput = {
@@ -556,7 +615,7 @@ export async function analyze(
     imageDataUri,
     bytes,
     documentText,
-    isWebp: nameLower.endsWith(".webp") || file.type.toLowerCase() === "image/webp",
+    isWebp: sniffed === "webp",
     callTimeoutMs: opts.callTimeoutMs ?? CALL_TIMEOUT_MS,
     timeBudgetMs: opts.timeBudgetMs ?? TIME_BUDGET_MS,
     send: () => {},
@@ -605,7 +664,7 @@ export async function analyze(
     headers: {
       "Content-Type": "application/x-ndjson; charset=UTF-8",
       "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
+      ...SECURITY_HEADERS,
     },
   });
 }

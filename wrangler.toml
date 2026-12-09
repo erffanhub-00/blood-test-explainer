@@ -5,6 +5,9 @@ compatibility_date = "2025-11-25"
 [assets]
 directory = "./public"
 binding = "ASSETS"
+# Run the Worker before serving assets so static responses also get
+# security headers (see src/index.ts / src/security.ts).
+run_worker_first = true
 
 [ai]
 binding = "AI"

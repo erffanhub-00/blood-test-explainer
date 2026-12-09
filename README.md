@@ -77,6 +77,16 @@ npm run deploy
 The Workers AI binding (`AI`) is declared in `wrangler.toml`. Static files are served from `public/`.
 
 
+## Security
+
+Uploads are magic-byte checked (extension/MIME must agree), image
+dimensions and PDF page/text size are capped before any decoder runs,
+and `POST /api/analyze` is rate-limited in the Worker (per-IP token
+bucket). That bucket is isolate-local, so it is only a speed bump:
+the operator should also add a Cloudflare Rate Limiting rule on
+`POST /api/analyze` (e.g. 5 requests / 10 min / IP). See
+[SECURITY.md](SECURITY.md).
+
 ## Privacy
 
 - Files are used only for processing and are never stored permanently.
