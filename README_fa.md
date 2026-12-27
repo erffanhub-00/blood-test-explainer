@@ -1,3 +1,5 @@
+![Blood Test](assets/banner-jellykit.svg)
+
 # توضیح آزمایش خون — Blood Test Explainer
 
 > [English](README.md)
